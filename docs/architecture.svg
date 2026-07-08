@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 970" font-family="'Segoe UI',system-ui,-apple-system,sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#656d76"/>
+    </marker>
+    <marker id="arrowDash" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#9aa4b2"/>
+    </marker>
+  </defs>
+
+  <rect x="0" y="0" width="1100" height="970" fill="#ffffff"/>
+
+  <text x="550" y="34" text-anchor="middle" font-size="21" font-weight="700" fill="#1f2328">AI 암호화폐 모의매매 — 시스템 아키텍처</text>
+  <text x="550" y="55" text-anchor="middle" font-size="12.5" fill="#656d76">실시간 시세(ccxt) + Claude 판단 + 모의 체결(paper trading, 실주문 없음)</text>
+
+  <!-- Exchange -->
+  <rect x="410" y="80" width="280" height="56" rx="10" fill="#eaf1ff" stroke="#5b8def" stroke-width="1.5"/>
+  <text x="550" y="103" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Exchange (ccxt · Binance)</text>
+  <text x="550" y="121" text-anchor="middle" font-size="11.5" fill="#656d76">실시간 캔들 · 현재가 (공개 API, 키 불필요)</text>
+
+  <!-- Orchestrator container -->
+  <rect x="60" y="200" width="980" height="115" rx="12" fill="none" stroke="#c7cdd6" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="80" y="192" font-size="12.5" font-weight="600" fill="#656d76">Orchestrator — 주기 실행 루프 (PID 락으로 중복 실행 방지)</text>
+
+  <!-- pipeline boxes -->
+  <g font-size="13">
+    <rect x="90" y="228" width="205" height="62" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+    <text x="192" y="253" text-anchor="middle" font-weight="600" fill="#1f2328">Screener</text>
+    <text x="192" y="270" text-anchor="middle" font-size="11" fill="#656d76">프리셋 4종(거래량·RSI·MA)</text>
+
+    <rect x="320" y="228" width="205" height="62" rx="10" fill="#fdf3e6" stroke="#e0a458" stroke-width="1.5"/>
+    <text x="422" y="253" text-anchor="middle" font-weight="600" fill="#1f2328">AI Analyst (Claude)</text>
+    <text x="422" y="270" text-anchor="middle" font-size="11" fill="#656d76">작도 + 매매계획, 프롬프트 캐싱</text>
+
+    <rect x="550" y="228" width="205" height="62" rx="10" fill="#fdeceb" stroke="#ef5350" stroke-width="1.5"/>
+    <text x="652" y="253" text-anchor="middle" font-weight="600" fill="#1f2328">Risk Validator</text>
+    <text x="652" y="270" text-anchor="middle" font-size="11" fill="#656d76">R:R · 사이징 · 한도 검증</text>
+
+    <rect x="780" y="228" width="205" height="62" rx="10" fill="#e8f6f4" stroke="#26a69a" stroke-width="1.5"/>
+    <text x="882" y="253" text-anchor="middle" font-weight="600" fill="#1f2328">Paper Broker</text>
+    <text x="882" y="270" text-anchor="middle" font-size="11" fill="#656d76">모의 체결, 트레일링 스탑/부분익절</text>
+  </g>
+
+  <!-- arrows: exchange -> orchestrator -->
+  <path d="M550,136 L550,196" stroke="#656d76" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- arrows inside pipeline -->
+  <path d="M295,259 L316,259" stroke="#656d76" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M525,259 L546,259" stroke="#656d76" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+  <path d="M755,259 L776,259" stroke="#656d76" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- Store -->
+  <rect x="270" y="390" width="500" height="64" rx="10" fill="#f1f5f9" stroke="#64748b" stroke-width="1.5"/>
+  <text x="520" y="416" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">SQLite Store</text>
+  <text x="520" y="434" text-anchor="middle" font-size="11.5" fill="#656d76">analyses · orders · evaluations · equity · kv</text>
+
+  <!-- pipeline -> store -->
+  <path d="M192,290 L192,340 L500,340 L500,386" stroke="#9aa4b2" stroke-width="1.3" fill="none" marker-end="url(#arrow)"/>
+  <path d="M422,290 L470,390" stroke="#9aa4b2" stroke-width="1.3" fill="none" marker-end="url(#arrow)"/>
+  <path d="M652,290 L560,390" stroke="#9aa4b2" stroke-width="1.3" fill="none" marker-end="url(#arrow)"/>
+  <path d="M882,290 L882,340 L580,340 L580,386" stroke="#9aa4b2" stroke-width="1.3" fill="none" marker-end="url(#arrow)"/>
+  <text x="740" y="335" text-anchor="middle" font-size="10.5" fill="#9aa4b2">저장/조회</text>
+
+  <!-- Evaluator + Notifier -->
+  <rect x="150" y="500" width="290" height="62" rx="10" fill="#ecfdf9" stroke="#0d9488" stroke-width="1.5"/>
+  <text x="295" y="525" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">Evaluator</text>
+  <text x="295" y="543" text-anchor="middle" font-size="11" fill="#656d76">성과 채점 (다중 채점창, 단기/중기)</text>
+
+  <rect x="660" y="500" width="290" height="62" rx="10" fill="#e8f6fc" stroke="#229ED9" stroke-width="1.5"/>
+  <text x="805" y="525" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">Notifier</text>
+  <text x="805" y="543" text-anchor="middle" font-size="11" fill="#656d76">텔레그램 알림 (체결/청산)</text>
+
+  <path d="M400,454 L320,496" stroke="#9aa4b2" stroke-width="1.3" fill="none" marker-end="url(#arrow)"/>
+  <path d="M295,500 L295,458" stroke="#9aa4b2" stroke-width="1.3" fill="none" marker-end="url(#arrow)"/>
+  <path d="M882,290 L882,496" stroke="#9aa4b2" stroke-width="1.3" fill="none" marker-end="url(#arrow)"/>
+  <path d="M410,110 L40,110 L40,531 L146,531" stroke="#9aa4b2" stroke-width="1.3" stroke-dasharray="4 4" fill="none" marker-end="url(#arrowDash)"/>
+  <text x="22" y="330" font-size="10.5" fill="#9aa4b2" transform="rotate(-90 22 330)">채점용 캔들 조회</text>
+
+  <!-- Dashboard -->
+  <rect x="270" y="610" width="500" height="70" rx="10" fill="#f1eefc" stroke="#7c6ce0" stroke-width="1.5"/>
+  <text x="520" y="637" text-anchor="middle" font-size="14" font-weight="600" fill="#1f2328">Dashboard (FastAPI + lightweight-charts)</text>
+  <text x="520" y="656" text-anchor="middle" font-size="11.5" fill="#656d76">WS 실시간가 · 설정 편집 UI · Basic Auth(선택)</text>
+
+  <path d="M470,454 L470,606" stroke="#9aa4b2" stroke-width="1.3" fill="none" marker-end="url(#arrow)"/>
+  <path d="M690,110 L1005,110 L1005,645 L774,645" stroke="#9aa4b2" stroke-width="1.3" stroke-dasharray="4 4" fill="none" marker-end="url(#arrowDash)"/>
+  <text x="1012" y="400" font-size="10.5" fill="#9aa4b2" transform="rotate(-90 1012 400)">실시간 현재가(WS)</text>
+
+  <!-- Browser -->
+  <rect x="380" y="720" width="280" height="52" rx="10" fill="#f8f9fb" stroke="#c7cdd6" stroke-width="1.5"/>
+  <text x="520" y="751" text-anchor="middle" font-size="13" font-weight="600" fill="#1f2328">브라우저 — localhost:8000</text>
+  <path d="M520,680 L520,716" stroke="#656d76" stroke-width="1.5" fill="none" marker-end="url(#arrow)"/>
+
+  <!-- Backtest cluster -->
+  <rect x="60" y="815" width="980" height="130" rx="12" fill="#f8f9fb" stroke="#9aa4b2" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="80" y="807" font-size="12.5" font-weight="600" fill="#656d76">오프라인 백테스트 도구 (Store에 쓰지 않음, 결과는 콘솔/로컬 JSON)</text>
+
+  <g font-size="12.5">
+    <rect x="90" y="843" width="215" height="78" rx="10" fill="#ffffff" stroke="#9aa4b2" stroke-width="1.3"/>
+    <text x="197" y="870" text-anchor="middle" font-weight="600" fill="#1f2328">Backtester</text>
+    <text x="197" y="887" text-anchor="middle" font-size="11" fill="#656d76">규칙 기반 백테스트</text>
+    <text x="197" y="903" text-anchor="middle" font-size="10.5" fill="#9aa4b2">src/backtest</text>
+
+    <rect x="325" y="843" width="215" height="78" rx="10" fill="#ffffff" stroke="#9aa4b2" stroke-width="1.3"/>
+    <text x="432" y="870" text-anchor="middle" font-weight="600" fill="#1f2328">Walk-Forward</text>
+    <text x="432" y="887" text-anchor="middle" font-size="11" fill="#656d76">구간 분할 학습/검증</text>
+    <text x="432" y="903" text-anchor="middle" font-size="10.5" fill="#9aa4b2">backtester.py</text>
+
+    <rect x="560" y="843" width="215" height="78" rx="10" fill="#ffffff" stroke="#9aa4b2" stroke-width="1.3"/>
+    <text x="667" y="870" text-anchor="middle" font-weight="600" fill="#1f2328">AI Backtest</text>
+    <text x="667" y="887" text-anchor="middle" font-size="11" fill="#656d76">Message Batches API</text>
+    <text x="667" y="903" text-anchor="middle" font-size="10.5" fill="#9aa4b2">ai_backtest.py</text>
+
+    <rect x="795" y="843" width="215" height="78" rx="10" fill="#ffffff" stroke="#9aa4b2" stroke-width="1.3"/>
+    <text x="902" y="870" text-anchor="middle" font-weight="600" fill="#1f2328">Model Compare</text>
+    <text x="902" y="887" text-anchor="middle" font-size="11" fill="#656d76">haiku / sonnet / opus 비교</text>
+    <text x="902" y="903" text-anchor="middle" font-size="10.5" fill="#9aa4b2">model_compare.py</text>
+  </g>
+
+  <path d="M410,136 L410,175 L1030,175 L1030,811" stroke="#9aa4b2" stroke-width="1.3" stroke-dasharray="4 4" fill="none" marker-end="url(#arrowDash)"/>
+  <text x="1035" y="500" font-size="10.5" fill="#9aa4b2" transform="rotate(-90 1035 500)">과거 캔들 조회 (오프라인)</text>
+</svg>

@@ -1,0 +1,488 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Trading Dashboard</title>
+<script src="https://unpkg.com/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+  :root { --bg:#0f1419; --panel:#171d26; --panel2:#131a24; --border:#232b38; --text:#d7dde7; --dim:#8a94a6;
+          --green:#26a69a; --red:#ef5350; --blue:#5b8def; --amber:#e0a458; }
+  * { box-sizing:border-box; margin:0; }
+  body { background:var(--bg); color:var(--text); font:14px/1.5 system-ui,'Malgun Gothic',sans-serif; display:flex; height:100vh; overflow:hidden; }
+  #sidebar { width:320px; min-width:320px; background:var(--panel); border-right:1px solid var(--border); padding:14px; overflow-y:auto; }
+  #main { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #topbar { display:flex; align-items:center; gap:10px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--panel); flex-wrap:wrap; }
+  #chart { flex:1; min-height:0; }
+  h1 { font-size:15px; margin-bottom:12px; }
+  h2 { font-size:12px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; margin:16px 0 6px; display:flex; justify-content:space-between; align-items:center; }
+  h2 a { color:var(--blue); cursor:pointer; font-size:11px; text-transform:none; letter-spacing:0; }
+  .sym { padding:5px 8px; border-radius:6px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; gap:6px; }
+  .sym:hover { background:#1f2733; }
+  .sym.active { background:#24304a; }
+  .sym .chg { font-size:11px; font-variant-numeric:tabular-nums; }
+  .badge { font-size:10px; color:var(--amber); border:1px solid #3a3020; border-radius:4px; padding:0 4px; }
+  #price { font-size:18px; font-weight:600; font-variant-numeric:tabular-nums; }
+  #symTitle { font-size:16px; font-weight:600; }
+  button { background:var(--blue); color:#fff; border:0; border-radius:6px; padding:7px 14px; cursor:pointer; font-size:13px; }
+  button:disabled { opacity:.5; cursor:wait; }
+  button.ghost { background:#232b38; }
+  select { background:var(--panel2); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:6px 8px; font-size:13px; }
+  input[type=number] { background:var(--panel2); color:var(--text); border:1px solid var(--border); border-radius:4px; padding:3px 5px; font-size:12px; width:72px; }
+  .kv { display:flex; justify-content:space-between; padding:2px 0; font-size:13px; }
+  .kv .v { font-variant-numeric:tabular-nums; }
+  .big { font-size:20px; font-weight:600; }
+  .pos { color:var(--green); } .neg { color:var(--red); }
+  #plan { background:var(--panel2); border:1px solid var(--border); border-radius:8px; padding:10px; font-size:13px; margin:10px 16px 14px; }
+  #plan .action-buy { color:var(--green); font-weight:700; }
+  #plan .action-sell { color:var(--red); font-weight:700; }
+  #plan .action-hold { color:var(--dim); font-weight:700; }
+  #rationale { color:var(--dim); margin-top:6px; font-size:12px; }
+  #status { color:var(--dim); font-size:12px; margin-left:auto; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  td, th { padding:3px 2px; border-bottom:1px solid var(--border); text-align:left; }
+  th { color:var(--dim); font-weight:500; }
+  .num { text-align:right; font-variant-numeric:tabular-nums; }
+  #equityMini { height:70px; margin-top:4px; }
+  .empty { color:var(--dim); font-size:12px; padding:4px 0; }
+  #histBar { display:none; align-items:center; gap:8px; padding:6px 16px; background:var(--panel2); border-bottom:1px solid var(--border); font-size:12px; }
+  #histBar.show { display:flex; }
+  #perf { background:var(--panel2); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:12px; }
+  #perf .bar { height:6px; border-radius:3px; background:#2a3340; overflow:hidden; margin:4px 0; }
+  #perf .bar > i { display:block; height:100%; background:var(--green); }
+  .oc-win { color:var(--green); } .oc-loss { color:var(--red); } .oc-hold { color:var(--dim); }
+</style>
+</head>
+<body>
+<div id="sidebar">
+  <h1>🤖 AI Trading <span style="font-size:11px;color:var(--dim)" id="modeTag"></span></h1>
+
+  <h2>포트폴리오 (모의)</h2>
+  <div class="kv"><span>총자산</span><span class="v big" id="equity">—</span></div>
+  <div class="kv"><span>현금</span><span class="v" id="balance">—</span></div>
+  <div class="kv"><span>미실현 손익</span><span class="v" id="uPnl">—</span></div>
+  <div class="kv"><span>일일 실현 손익</span><span class="v" id="dailyPnl">—</span></div>
+  <div id="equityMini"></div>
+
+  <h2>AI 판단 성과 <a id="evalBtn">지금 채점</a></h2>
+  <div id="perf"><div class="empty">평가된 분석 없음</div></div>
+
+  <h2>보유 포지션</h2>
+  <table id="positions"><tbody></tbody></table>
+
+  <h2>최근 체결</h2>
+  <table id="orders"><tbody></tbody></table>
+
+  <h2>종목 <a id="screenBtn">스크리너 실행</a></h2>
+  <select id="presetSelect" style="width:100%;margin-bottom:8px" title="스크리너 프리셋"></select>
+  <div id="symbols"></div>
+
+  <h2>리스크 설정 <a id="cfgSaveBtn">저장</a></h2>
+  <div id="cfgPanel">
+    <div class="kv"><span>R:R 최소</span><input id="cfg_min_risk_reward" type="number" step="0.1"></div>
+    <div class="kv"><span>거래당 리스크%</span><input id="cfg_risk_per_trade_pct" type="number" step="0.1"></div>
+    <div class="kv"><span>종목당 최대배분%</span><input id="cfg_max_position_pct" type="number" step="1"></div>
+    <div class="kv"><span>최대 포지션수</span><input id="cfg_max_open_positions" type="number" step="1"></div>
+    <div class="kv"><span>일일손실한도%</span><input id="cfg_daily_loss_limit_pct" type="number" step="0.5"></div>
+    <div class="kv"><span>최소주문금액</span><input id="cfg_min_order_value" type="number" step="1"></div>
+  </div>
+</div>
+
+<div id="main">
+  <div id="topbar">
+    <span id="symTitle">—</span>
+    <span id="price">—</span>
+    <select id="tfSelect" title="타임프레임">
+      <option value="15m">15분</option>
+      <option value="1h">1시간</option>
+      <option value="4h" selected>4시간</option>
+      <option value="1d">1일</option>
+      <option value="1w">1주</option>
+    </select>
+    <select id="histSelect" title="분석 히스토리"><option value="">최신 분석</option></select>
+    <button id="analyzeBtn">AI 분석 실행</button>
+    <span id="status"></span>
+  </div>
+  <div id="histBar"><span id="histInfo"></span><button class="ghost" id="histLatest" style="padding:3px 10px">최신으로</button></div>
+  <div id="chart"></div>
+  <div id="plan">종목을 선택하세요.</div>
+</div>
+
+<script>
+const fmt = (n, d=2) => n == null ? '—' : Number(n).toLocaleString(undefined, {maximumFractionDigits: d});
+const signed = (n, d=2) => n == null ? '—' : (n >= 0 ? '+' : '') + fmt(n, d);
+let currentSymbol = null, candleSeries = null, chart = null, overlays = [], ws = null;
+let currentTF = document.getElementById('tfSelect').value;
+let equityChart = null, equitySeries = null;
+let lastCandle = null, symbolMeta = {};
+const TF_SECONDS = { '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400, '1w': 604800 };
+
+function initChart() {
+  chart = LightweightCharts.createChart(document.getElementById('chart'), {
+    layout: { background: { color: '#0f1419' }, textColor: '#8a94a6' },
+    grid: { vertLines: { color: '#1a2230' }, horzLines: { color: '#1a2230' } },
+    timeScale: { timeVisible: true, borderColor: '#232b38' },
+    rightPriceScale: { borderColor: '#232b38' },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  });
+  candleSeries = chart.addCandlestickSeries({
+    upColor: '#26a69a', downColor: '#ef5350', borderVisible: false,
+    wickUpColor: '#26a69a', wickDownColor: '#ef5350',
+  });
+  new ResizeObserver(() => chart.applyOptions({
+    width: document.getElementById('chart').clientWidth,
+    height: document.getElementById('chart').clientHeight,
+  })).observe(document.getElementById('chart'));
+
+  equityChart = LightweightCharts.createChart(document.getElementById('equityMini'), {
+    layout: { background: { color: '#171d26' }, textColor: '#8a94a6', fontSize: 10 },
+    grid: { vertLines: { visible: false }, horzLines: { color: '#1a2230' } },
+    timeScale: { visible: false }, rightPriceScale: { visible: false },
+    leftPriceScale: { visible: false }, handleScroll: false, handleScale: false,
+    crosshair: { mode: LightweightCharts.CrosshairMode.Hidden },
+  });
+  equitySeries = equityChart.addAreaSeries({
+    lineColor: '#5b8def', topColor: 'rgba(91,141,239,.3)', bottomColor: 'rgba(91,141,239,0)', lineWidth: 2,
+  });
+  new ResizeObserver(() => equityChart.applyOptions({
+    width: document.getElementById('equityMini').clientWidth, height: 70,
+  })).observe(document.getElementById('equityMini'));
+}
+
+function clearOverlays() {
+  overlays.forEach(o => o.type === 'line' ? candleSeries.removePriceLine(o.ref) : chart.removeSeries(o.ref));
+  overlays = [];
+  candleSeries.setMarkers([]);
+}
+function priceLine(price, color, title, style = LightweightCharts.LineStyle.Solid) {
+  overlays.push({ type: 'line', ref: candleSeries.createPriceLine({ price, color, title, lineWidth: 1, lineStyle: style, axisLabelVisible: true }) });
+}
+
+function renderDrawings(a) {
+  clearOverlays();
+  if (!a) return;
+  const colors = { support: '#26a69a', resistance: '#ef5350', trend: '#e0a458', other: '#8a94a6' };
+  for (const d of a.drawings) {
+    const c = colors[d.role] || colors.other;
+    if (d.type === 'horizontal_line' && d.price != null) {
+      priceLine(d.price, c, d.label, d.strength === 'strong' ? LightweightCharts.LineStyle.Solid : LightweightCharts.LineStyle.Dashed);
+    } else if (d.type === 'zone' && d.price_top != null) {
+      priceLine(d.price_top, c, d.label + ' ↑', LightweightCharts.LineStyle.Dotted);
+      priceLine(d.price_bottom, c, d.label + ' ↓', LightweightCharts.LineStyle.Dotted);
+    } else if (d.type === 'trend_line' && d.points?.length >= 2) {
+      const s = chart.addLineSeries({ color: c, lineWidth: 2, lastValueVisible: false, priceLineVisible: false });
+      s.setData(d.points.map(p => ({ time: p.time, value: p.price })).sort((x, y) => x.time - y.time));
+      overlays.push({ type: 'series', ref: s });
+    }
+  }
+  const tp = a.trade_plan;
+  if (tp && tp.action !== 'hold') {
+    priceLine(tp.entry, '#5b8def', '진입');
+    priceLine(tp.stop_loss, '#ef5350', '손절');
+    priceLine(tp.take_profit, '#26a69a', '목표');
+  }
+  renderPlan(a);
+}
+
+function renderPlan(a) {
+  const tp = a.trade_plan;
+  let html = `<div><span class="action-${tp.action}">${tp.action.toUpperCase()}</span>
+    &nbsp;확신도 ${(tp.confidence * 100).toFixed(0)}%
+    &nbsp;<span style="color:var(--dim)">(${new Date(a.created_at * 1000).toLocaleString()}, ${a.model || ''})</span>`;
+  if (a.status === 'rejected') html += ` &nbsp;<span class="neg">리스크 거부: ${a.reject_reason || ''}</span>`;
+  if (a.status === 'approved') html += ` &nbsp;<span class="pos">주문 승인됨</span>`;
+  html += '</div>';
+  if (a.market_summary) html += `<div style="margin-top:4px">${a.market_summary}</div>`;
+  if (tp.action !== 'hold')
+    html += `<div style="margin-top:4px">진입 ${fmt(tp.entry, 8)} · 손절 ${fmt(tp.stop_loss, 8)} · 목표 ${fmt(tp.take_profit, 8)}</div>`;
+  html += `<div style="margin-top:4px">${outcomeHtml(a)}</div>`;
+  html += `<div id="rationale">${tp.rationale}</div>`;
+  document.getElementById('plan').innerHTML = html;
+}
+
+async function loadPerformance() {
+  try {
+    const s = await (await fetch('/api/performance')).json();
+    const box = document.getElementById('perf');
+    if (!s.total_evaluated) { box.innerHTML = '<div class="empty">평가된 분석 없음 (캔들 경과 후 채점)</div>'; return; }
+    let h = '';
+    if (s.trades) {
+      h += `<div class="kv"><span>매매 승률</span><span class="v">${s.win_rate}% <span style="color:var(--dim)">(${s.wins}승 ${s.losses}패)</span></span></div>`;
+      h += `<div class="bar"><i style="width:${s.win_rate}%"></i></div>`;
+      const ar = s.avg_return_pct;
+      h += `<div class="kv"><span>평균 수익률</span><span class="v ${ar >= 0 ? 'pos' : 'neg'}">${signed(ar)}%</span></div>`;
+    }
+    if (s.hold_accuracy != null)
+      h += `<div class="kv"><span>관망 적중률</span><span class="v">${s.hold_accuracy}% <span style="color:var(--dim)">(${s.holds}건)</span></span></div>`;
+    const cb = Object.entries(s.by_confidence || {});
+    if (cb.length) {
+      h += '<div style="color:var(--dim);margin-top:6px">확신도별 승률</div>';
+      for (const [b, v] of cb) h += `<div class="kv"><span>${b}</span><span class="v">${v.win_rate}% (${v.trades})</span></div>`;
+    }
+    box.innerHTML = h;
+  } catch {}
+}
+
+document.getElementById('evalBtn').onclick = async () => {
+  const el = document.getElementById('evalBtn');
+  el.textContent = '채점 중...';
+  try {
+    const r = await (await fetch('/api/performance/evaluate', { method: 'POST' })).json();
+    document.getElementById('status').textContent = `성과 채점: ${r.evaluated}건 갱신`;
+    loadPerformance();
+    if (currentSymbol) loadHistory(currentSymbol);
+  } catch (e) { document.getElementById('status').textContent = '채점 오류: ' + e.message; }
+  el.textContent = '지금 채점';
+};
+
+async function renderMarkers(symbol) {
+  const orders = await (await fetch('/api/orders?symbol=' + encodeURIComponent(symbol))).json();
+  const markers = [];
+  for (const o of orders) {
+    markers.push({ time: o.created_at, position: o.side === 'buy' ? 'belowBar' : 'aboveBar',
+      color: o.side === 'buy' ? '#26a69a' : '#ef5350', shape: o.side === 'buy' ? 'arrowUp' : 'arrowDown',
+      text: `${o.side} @${fmt(o.entry, 6)}` });
+    if (o.status === 'closed')
+      markers.push({ time: o.closed_at, position: 'aboveBar', color: '#e0a458', shape: 'circle',
+        text: `청산 ${o.close_reason} (${signed(o.pnl)})` });
+  }
+  candleSeries.setMarkers(markers.sort((a, b) => a.time - b.time));
+}
+
+const OUTCOME_MARK = { win: '✓', loss: '✗', hold_ok: '✓', hold_missed: '·', no_data: '—' };
+
+async function loadHistory(symbol) {
+  const sel = document.getElementById('histSelect');
+  sel.innerHTML = '<option value="">최신 분석</option>';
+  try {
+    const hist = await (await fetch(`/api/analysis/history?symbol=${encodeURIComponent(symbol)}&timeframe=${currentTF}`)).json();
+    hist.forEach((a, i) => {
+      const o = document.createElement('option');
+      o.value = a.id;
+      const mark = a.outcome ? ' ' + (OUTCOME_MARK[a.outcome] || '') +
+        (a.outcome_return_pct != null ? ` ${signed(a.outcome_return_pct)}%` : '') : '';
+      o.textContent = `${new Date(a.created_at * 1000).toLocaleString()} · ${a.trade_plan.action}${mark}` + (i === 0 ? ' (최신)' : '');
+      o._data = a;
+      sel.appendChild(o);
+    });
+  } catch {}
+}
+
+function outcomeHtml(a) {
+  if (!a.outcome) return '<span class="oc-hold">평가 대기 중 (캔들 경과 후 자동 채점)</span>';
+  const label = { win: '적중 (목표 도달)', loss: '실패 (손절)', hold_ok: '관망 적중',
+    hold_missed: '관망 (움직임 놓침)', no_data: '데이터 없음' }[a.outcome] || a.outcome;
+  const cls = a.outcome === 'win' || a.outcome === 'hold_ok' ? 'oc-win'
+    : a.outcome === 'loss' ? 'oc-loss' : 'oc-hold';
+  const ret = a.outcome_return_pct != null ? ` (${signed(a.outcome_return_pct)}%)` : '';
+  return `<span class="${cls}">결과: ${label}${ret}</span>`;
+}
+
+document.getElementById('histSelect').onchange = e => {
+  const opt = e.target.selectedOptions[0];
+  const bar = document.getElementById('histBar');
+  if (!opt.value) { bar.classList.remove('show'); selectSymbol(currentSymbol); return; }
+  renderDrawings(opt._data);
+  document.getElementById('histInfo').textContent =
+    `과거 분석 보는 중: ${new Date(opt._data.created_at * 1000).toLocaleString()}`;
+  bar.classList.add('show');
+};
+document.getElementById('histLatest').onclick = () => {
+  document.getElementById('histSelect').value = '';
+  document.getElementById('histBar').classList.remove('show');
+  selectSymbol(currentSymbol);
+};
+
+async function selectSymbol(symbol) {
+  currentSymbol = symbol;
+  document.getElementById('symTitle').textContent = symbol + ' · ' + currentTF;
+  document.querySelectorAll('.sym').forEach(el => el.classList.toggle('active', el.dataset.s === symbol));
+  document.getElementById('histBar').classList.remove('show');
+  const q = 'symbol=' + encodeURIComponent(symbol) + '&timeframe=' + currentTF;
+  const candles = await (await fetch('/api/ohlcv?' + q)).json();
+  candleSeries.setData(candles);
+  lastCandle = candles.length ? { ...candles[candles.length - 1] } : null;
+  chart.timeScale().fitContent();
+  clearOverlays();
+  document.getElementById('plan').textContent = '저장된 분석 조회 중...';
+  try {
+    const a = await (await fetch('/api/analysis?' + q)).json();
+    if (a.drawings) renderDrawings(a);
+  } catch { document.getElementById('plan').textContent = `저장된 ${currentTF} 분석 없음 — "AI 분석 실행"을 눌러보세요.`; }
+  renderMarkers(symbol);
+  loadHistory(symbol);
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ symbol }));
+}
+
+document.getElementById('tfSelect').onchange = e => { currentTF = e.target.value; if (currentSymbol) selectSymbol(currentSymbol); };
+
+document.getElementById('analyzeBtn').onclick = async () => {
+  if (!currentSymbol) return;
+  const btn = document.getElementById('analyzeBtn');
+  btn.disabled = true;
+  document.getElementById('status').textContent = 'Claude 분석 중... (수십 초 걸릴 수 있음)';
+  try {
+    const r = await fetch(`/api/analyze?symbol=${encodeURIComponent(currentSymbol)}&timeframe=${currentTF}`, { method: 'POST' });
+    const a = await r.json();
+    if (!r.ok) throw new Error(a.detail || '실패');
+    renderDrawings(a);
+    loadHistory(currentSymbol);
+    document.getElementById('status').textContent = '분석 완료';
+  } catch (e) { document.getElementById('status').textContent = '오류: ' + e.message; }
+  btn.disabled = false;
+};
+
+document.getElementById('screenBtn').onclick = async () => {
+  const el = document.getElementById('screenBtn');
+  el.textContent = '스캔 중...';
+  try {
+    const preset = document.getElementById('presetSelect').value;
+    const rows = await (await fetch('/api/screen?preset=' + encodeURIComponent(preset))).json();
+    renderSymbols(rows.map(r => r.symbol), rows.map(r => r.symbol), rows);
+    document.getElementById('status').textContent = `스크리너(${preset}): ${rows.length}개 종목 통과`;
+  } catch (e) { document.getElementById('status').textContent = '스크리너 오류: ' + e.message; }
+  el.textContent = '스크리너 실행';
+};
+
+const CFG_RISK_KEYS = ['min_risk_reward', 'risk_per_trade_pct', 'max_position_pct',
+                      'max_open_positions', 'daily_loss_limit_pct', 'min_order_value'];
+
+async function loadConfigPanel() {
+  try {
+    const c = await (await fetch('/api/config/full')).json();
+    for (const k of CFG_RISK_KEYS) {
+      const el = document.getElementById('cfg_' + k);
+      if (el && c.risk[k] != null) el.value = c.risk[k];
+    }
+  } catch {}
+}
+
+document.getElementById('cfgSaveBtn').onclick = async () => {
+  const risk = {};
+  for (const k of CFG_RISK_KEYS) {
+    const el = document.getElementById('cfg_' + k);
+    if (el && el.value !== '') risk[k] = Number(el.value);
+  }
+  try {
+    const r = await fetch('/api/config/full', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ risk }),
+    });
+    if (!r.ok) throw new Error((await r.json()).detail || '실패');
+    document.getElementById('status').textContent = '설정 저장됨 (실행 중인 오케스트레이터는 재시작 필요)';
+  } catch (e) { document.getElementById('status').textContent = '설정 저장 오류: ' + e.message; }
+};
+
+async function loadPresets() {
+  try {
+    const p = await (await fetch('/api/screen/presets')).json();
+    const sel = document.getElementById('presetSelect');
+    sel.innerHTML = '';
+    for (const name of p.presets) {
+      const o = document.createElement('option');
+      o.value = name; o.textContent = name;
+      if (name === p.active) o.selected = true;
+      sel.appendChild(o);
+    }
+  } catch {}
+}
+
+function renderSymbols(symbols, analyzed, screenRows) {
+  const box = document.getElementById('symbols');
+  box.innerHTML = '';
+  const meta = {};
+  (screenRows || []).forEach(r => meta[r.symbol] = r);
+  for (const s of symbols.slice(0, 40)) {
+    const div = document.createElement('div');
+    div.className = 'sym'; div.dataset.s = s;
+    const chg = symbolMeta[s]?.change_24h_pct ?? meta[s]?.change_24h_pct;
+    const chgHtml = chg != null ? `<span class="chg ${chg >= 0 ? 'pos' : 'neg'}">${signed(chg)}%</span>` : '';
+    const badge = analyzed.includes(s) ? '<span class="badge">분석됨</span>' : (meta[s] ? '<span class="badge" style="color:var(--green);border-color:#204030">통과</span>' : '');
+    div.innerHTML = `<span>${s} ${badge}</span>${chgHtml}`;
+    div.onclick = () => selectSymbol(s);
+    box.appendChild(div);
+  }
+}
+
+async function loadSymbols() {
+  const data = await (await fetch('/api/symbols')).json();
+  renderSymbols(data.symbols, data.analyzed);
+  return data;
+}
+
+async function loadPortfolio() {
+  const pf = await (await fetch('/api/portfolio')).json();
+  document.getElementById('equity').textContent = fmt(pf.equity);
+  document.getElementById('balance').textContent = fmt(pf.balance);
+  const uPnl = pf.positions.reduce((s, p) => s + (p.unrealized_pnl || 0), 0);
+  const up = document.getElementById('uPnl');
+  up.textContent = signed(uPnl); up.className = 'v ' + (uPnl >= 0 ? 'pos' : 'neg');
+  const dp = document.getElementById('dailyPnl');
+  dp.textContent = signed(pf.daily_pnl); dp.className = 'v ' + (pf.daily_pnl >= 0 ? 'pos' : 'neg');
+
+  if (pf.equity_curve?.length > 1)
+    equitySeries.setData(pf.equity_curve.map(e => ({ time: e.ts, value: e.equity })));
+
+  const pb = document.querySelector('#positions tbody');
+  pb.innerHTML = pf.positions.length ? '' : '<tr><td class="empty">없음</td></tr>';
+  for (const p of pf.positions) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td style="cursor:pointer" onclick="selectSymbol('${p.symbol}')">${p.symbol}</td><td>${p.side}</td>
+      <td class="num ${p.unrealized_pnl >= 0 ? 'pos' : 'neg'}">${signed(p.unrealized_pnl)}</td>`;
+    pb.appendChild(tr);
+  }
+
+  const ob = document.querySelector('#orders tbody');
+  const closed = (pf.recent_orders || []).filter(o => o.status === 'closed').slice(0, 8);
+  ob.innerHTML = closed.length ? '' : '<tr><td class="empty">청산 내역 없음</td></tr>';
+  for (const o of closed) {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td>${o.symbol}</td><td>${o.close_reason || ''}</td>
+      <td class="num ${o.pnl >= 0 ? 'pos' : 'neg'}">${signed(o.pnl)}</td>`;
+    ob.appendChild(tr);
+  }
+}
+
+function connectWS() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws/price');
+  ws.onopen = () => { if (currentSymbol) ws.send(JSON.stringify({ symbol: currentSymbol })); };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.symbol !== currentSymbol) return;
+    document.getElementById('price').textContent = fmt(m.price, 8);
+    if (!lastCandle || document.getElementById('histBar').classList.contains('show')) return;
+    const tfSec = TF_SECONDS[currentTF] || 0;
+    const now = Math.floor(Date.now() / 1000);
+    if (tfSec && lastCandle.time + tfSec <= now) {
+      // 봉 마감 감지 — 신규 캔들 자동 추가 (재선택 없이 이어서 진행)
+      lastCandle = { time: lastCandle.time + tfSec, open: m.price, high: m.price, low: m.price, close: m.price, volume: 0 };
+    } else {
+      // 진행 중인 마지막 캔들의 종가/고저를 현재가로 갱신
+      lastCandle.close = m.price;
+      lastCandle.high = Math.max(lastCandle.high, m.price);
+      lastCandle.low = Math.min(lastCandle.low, m.price);
+    }
+    candleSeries.update(lastCandle);
+  };
+  ws.onclose = () => setTimeout(connectWS, 3000);
+}
+
+(async () => {
+  initChart();
+  try {
+    const conf = await (await fetch('/api/config')).json();
+    const sel = document.getElementById('tfSelect');
+    if ([...sel.options].some(o => o.value === conf.timeframe)) { sel.value = conf.timeframe; currentTF = conf.timeframe; }
+  } catch {}
+  const data = await loadSymbols();
+  loadPortfolio();
+  loadPerformance();
+  loadPresets();
+  loadConfigPanel();
+  setInterval(loadPortfolio, 15000);
+  setInterval(loadPerformance, 30000);
+  connectWS();
+  if (data.symbols.length) selectSymbol(data.analyzed[0] || data.symbols[0]);
+})();
+</script>
+</body>
+</html>

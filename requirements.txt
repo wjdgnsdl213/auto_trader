@@ -1,0 +1,10 @@
+ccxt>=4.4
+pandas>=2.2
+numpy>=2.0
+fastapi>=0.115
+uvicorn[standard]>=0.34
+anthropic>=0.45
+pyyaml>=6.0
+python-dotenv>=1.0
+pydantic>=2.9
+pytest>=8.3

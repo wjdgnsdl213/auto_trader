@@ -1,0 +1,237 @@
+"""오케스트레이터 — 전체 파이프라인을 주기 실행한다.
+
+사이클: 손절/익절 감시 → 스크리닝 → AI 분석(작도+계획) → 리스크 검증 → 모의 주문
+모든 결정과 근거는 SQLite에 기록되어 대시보드에서 확인 가능.
+
+실행:
+  python -m src.orchestrator --once        # 1사이클만 (드라이런 확인용)
+  python -m src.orchestrator               # config 주기로 무한 루프
+  python -m src.orchestrator --once --no-trade  # 주문 없이 분석까지만
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+import time
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+from .analysis.ai_analyst import AIAnalyst, PROMPT_VERSION, htf_context
+from .analysis.evaluator import evaluate_multi_window, evaluate_pending
+from .config import db_path, load_config
+from .data.exchange import Exchange
+from .data.store import Store
+from .logging_setup import setup_logging
+from .notify import Notifier
+from .screener.screener import Screener
+from .trading.paper_broker import PaperBroker
+from .trading.risk import RiskValidator
+
+log = logging.getLogger("orchestrator")
+
+
+def _pid_alive(pid: int) -> bool:
+    """PID가 살아있는 프로세스인지 확인. Windows에서는 os.kill(pid, 0)이 실제로
+    TerminateProcess를 호출해버리므로(시그널 0도 종료 취급) 절대 쓰지 않는다."""
+    if sys.platform == "win32":
+        import ctypes
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        handle = ctypes.windll.kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return False
+        ctypes.windll.kernel32.CloseHandle(handle)
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True  # 존재하지만 시그널 권한 없음 → 살아있는 것으로 간주
+    return True
+
+
+class PidLock:
+    """PID 파일 기반 중복 실행 방지 락. 같은 모드(사이클/감시전용)의 프로세스가 이미
+    떠 있으면 획득 실패 — 실수로 2개 띄워 중복 주문 나가는 것을 막는다."""
+
+    def __init__(self, name: str):
+        self.path = db_path().parent / f"{name}.lock"
+
+    def acquire(self) -> bool:
+        if self.path.exists():
+            try:
+                pid = int(self.path.read_text().strip())
+            except ValueError:
+                pid = None
+            if pid and _pid_alive(pid):
+                return False
+        self.path.write_text(str(os.getpid()))
+        return True
+
+    def release(self):
+        try:
+            self.path.unlink()
+        except FileNotFoundError:
+            pass
+
+
+class Orchestrator:
+    def __init__(self, cfg: dict, *, trade: bool = True, screener_preset: str | None = None):
+        self.cfg = cfg
+        self.trade = trade
+        self.screener_preset = screener_preset
+        self.x = Exchange(cfg["exchange"])
+        self.store = Store(db_path())
+        self.screener = Screener(cfg, self.x)
+        self.analyst = AIAnalyst(cfg)
+        self.broker = PaperBroker(cfg, self.store)
+        self.risk = RiskValidator(cfg)
+        self.notifier = Notifier()
+        if self.notifier.enabled:
+            log.info("텔레그램 알림 활성화")
+
+    def _open_prices(self) -> dict[str, float]:
+        return {o["symbol"]: self.x.last_price(o["symbol"])
+                for o in self.store.open_orders()}
+
+    def check_exits(self) -> list[dict]:
+        """손절/익절 감시 + 알림. --watch-only 모드에서 단독 사용."""
+        closed = self.broker.check_exits(self._open_prices())
+        for o in closed:
+            log.info("청산: %s %s (%s)", o["symbol"], o["side"], o["close_reason"])
+            self.notifier.send(f"🔔 청산: {o['symbol']} {o['side']} — {o['close_reason']}")
+        return closed
+
+    def run_cycle(self):
+        # 0) 지난 분석들의 실제 성과 채점
+        try:
+            n = evaluate_pending(self.cfg, self.store, self.x)
+            if n:
+                log.info("성과 채점: %d건", n)
+            n2 = evaluate_multi_window(self.cfg, self.store, self.x)
+            if n2:
+                log.info("다중 채점창 평가: %d건", n2)
+        except Exception:
+            log.exception("성과 채점 실패 (계속 진행)")
+
+        # 1) 보유 포지션 손절/익절 감시
+        self.check_exits()
+
+        # 2) 스크리닝
+        candidates = self.screener.run(self.screener_preset)
+        log.info("스크리너 통과: %s", [c.symbol for c in candidates])
+
+        # 3) 후보별 AI 분석 → 리스크 검증 → 주문
+        for cand in candidates:
+            try:
+                self._process(cand.symbol)
+            except Exception as e:
+                log.warning("%s 처리 실패: %s", cand.symbol, e)
+
+        # 4) 에쿼티 기록
+        pf = self.broker.portfolio(self._open_prices())
+        self.store.record_equity(pf["balance"], pf["equity"])
+        log.info("잔고 %.2f / 총자산 %.2f / 포지션 %d개",
+                 pf["balance"], pf["equity"], len(pf["positions"]))
+
+    def _process(self, symbol: str):
+        tf = self.cfg["timeframe"]
+        df = self.x.ohlcv(symbol, tf, self.cfg["candles_limit"])
+        htf = htf_context(self.x, symbol, tf, self.cfg)
+        analysis = self.analyst.analyze(symbol, tf, df, htf)
+        aid = self.store.save_analysis(
+            symbol, self.cfg["timeframe"], self.analyst.model,
+            [d.model_dump() for d in analysis.drawings],
+            analysis.trade_plan.model_dump(),
+            price_at_analysis=float(df["close"].iloc[-1]),
+            prompt_version=PROMPT_VERSION,
+        )
+        plan = analysis.trade_plan
+        log.info("%s AI: %s (확신도 %.2f) — %s", symbol, plan.action, plan.confidence,
+                 plan.rationale[:80])
+
+        if not self.trade:
+            return
+
+        pf = self.broker.portfolio(self._open_prices())
+        existing = sum(p["value"] for p in pf["positions"] if p["symbol"] == symbol)
+        decision = self.risk.validate(
+            plan, equity=pf["equity"], open_positions=len(pf["positions"]),
+            position_value=pf["position_value"], daily_pnl=pf["daily_pnl"],
+            existing_position_value=existing,
+        )
+        if not decision.approved:
+            self.store.set_analysis_status(aid, "rejected", decision.reason)
+            log.info("  → 거부: %s", decision.reason)
+            return
+
+        price = self.x.last_price(symbol)
+        side = plan.action
+        order_fn = self.broker.buy if side == "buy" else self.broker.sell
+        oid = order_fn(symbol, decision.qty, price, plan.stop_loss, plan.take_profit,
+                       analysis_id=aid)
+        self.store.set_analysis_status(aid, "approved", decision.reason)
+        log.info("  → 주문 체결 #%d: %s %s x%s @%s", oid, side, symbol, decision.qty, price)
+        self.notifier.send(
+            f"📈 모의 주문: {side} {symbol} x{decision.qty} @{price}\n"
+            f"손절 {plan.stop_loss} / 목표 {plan.take_profit} (R:R {decision.risk_reward:.2f})\n"
+            f"근거: {plan.rationale[:150]}")
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--once", action="store_true", help="1사이클만 실행")
+    p.add_argument("--no-trade", action="store_true", help="주문 없이 분석까지만")
+    p.add_argument("--watch-only", action="store_true",
+                   help="손절/익절 감시만 짧은 주기로 실행 (분석·주문 없음)")
+    p.add_argument("--preset", default=None, help="스크리너 프리셋 이름 (기본: config의 active_preset)")
+    args = p.parse_args()
+
+    setup_logging("orchestrator_watch" if args.watch_only else "orchestrator")
+
+    cfg = load_config()
+    orch = Orchestrator(cfg, trade=not args.no_trade, screener_preset=args.preset)
+
+    lock = PidLock("orchestrator_watch" if args.watch_only else "orchestrator")
+    if not lock.acquire():
+        log.error("이미 실행 중인 프로세스가 있습니다 (락 파일: %s) — 중복 실행 방지를 위해 종료",
+                  lock.path)
+        sys.exit(1)
+
+    try:
+        if args.watch_only:
+            interval = cfg["orchestrator"]["exit_check_minutes"] * 60
+            log.info("감시 전용 모드 — %d분마다 손절/익절 확인", interval // 60)
+            while True:
+                try:
+                    orch.check_exits()
+                except KeyboardInterrupt:
+                    raise
+                except Exception:
+                    log.exception("감시 실패 — 다음 주기에 재시도")
+                if args.once:
+                    break
+                time.sleep(interval)
+            return
+
+        interval = cfg["orchestrator"]["interval_minutes"] * 60
+        while True:
+            try:
+                orch.run_cycle()
+            except KeyboardInterrupt:
+                raise
+            except Exception:
+                log.exception("사이클 실패 — 다음 주기에 재시도")
+            if args.once:
+                break
+            log.info("다음 사이클까지 %d분 대기", interval // 60)
+            time.sleep(interval)
+    finally:
+        lock.release()
+
+
+if __name__ == "__main__":
+    main()
