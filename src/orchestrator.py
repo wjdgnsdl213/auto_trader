@@ -3,10 +3,22 @@
 사이클: 손절/익절 감시 → 스크리닝 → AI 분석(작도+계획) → 리스크 검증 → 모의 주문
 모든 결정과 근거는 SQLite에 기록되어 대시보드에서 확인 가능.
 
+--watch-only 모드(짧은 주기, CLI 단독 실행)는 손절/익절 감시에 더해, 직전 관망(hold) 분석이
+남긴 감시 레벨에 가격이 도달했는지도 폴링으로 확인해 도달한 종목만 스크리너 없이 즉시
+재분석한다(watch_cycle/check_watch_levels 참고).
+
+대시보드의 프로필별 자동매매는 REST 폴링 대신 실시간 웹소켓(PriceStream, src/server/price_stream.py)
+틱 이벤트로 같은 일을 한다 — check_exits_for/maybe_reanalyze/watch_symbols 참고. 두 경로 모두
+전체 사이클(스크리너+분석+주문)을 기다리지 않고도 비용을 늘리지 않으면서 반응성을 확보한다.
+
 실행:
   python -m src.orchestrator --once        # 1사이클만 (드라이런 확인용)
   python -m src.orchestrator               # config 주기로 무한 루프
   python -m src.orchestrator --once --no-trade  # 주문 없이 분석까지만
+  python -m src.orchestrator --profile <이름>   # 특정 모의투자 프로필로 실행(활성 전환됨)
+
+대시보드(웹)에서도 자동매매 시작/정지가 가능하다 — 대시보드 서버가 떠 있는 동안
+백그라운드로 이 오케스트레이터와 동일한 사이클을 반복 실행한다(src/server/app.py 참고).
 """
 from __future__ import annotations
 
@@ -15,11 +27,12 @@ import logging
 import os
 import sys
 import time
+from pathlib import Path
 
 if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8")
 
-from .analysis.ai_analyst import AIAnalyst, PROMPT_VERSION, htf_context
+from .analysis.ai_analyst import AIAnalyst, htf_context
 from .analysis.evaluator import evaluate_multi_window, evaluate_pending
 from .config import db_path, load_config
 from .data.exchange import Exchange
@@ -78,13 +91,38 @@ class PidLock:
             pass
 
 
+def _triggered_watch_targets(candidates: list[dict], now: int, touch_pct: float,
+                             cooldown_sec: float, price_fn) -> list[dict]:
+    """감시 레벨 후보 중, 쿨다운을 지났고 현재가가 어떤 레벨에 touch_pct 이내로 근접한
+    것만 골라 반환한다. 순수 함수 — price_fn만 주입하면 실거래소/AI 없이 테스트 가능.
+
+    candidates: [{"symbol", "created_at", "watch_levels": [{"price", "note"}, ...]}, ...]
+    반환: [{"symbol", "price", "level": {...}}, ...] (종목당 최초로 매칭된 레벨 하나만)
+    """
+    triggered = []
+    for c in candidates:
+        if now - c["created_at"] < cooldown_sec:
+            continue
+        try:
+            price = price_fn(c["symbol"])
+        except Exception:
+            continue
+        for lv in c["watch_levels"]:
+            if lv["price"] and abs(price - lv["price"]) / lv["price"] <= touch_pct:
+                triggered.append({"symbol": c["symbol"], "price": price, "level": lv})
+                break
+    return triggered
+
+
 class Orchestrator:
-    def __init__(self, cfg: dict, *, trade: bool = True, screener_preset: str | None = None):
+    def __init__(self, cfg: dict, *, trade: bool = True, screener_preset: str | None = None,
+                 store_path: Path | None = None):
+        """store_path를 주면 그 DB에 바인딩된다(활성 프로필과 무관) — 프로필별 동시 실행용."""
         self.cfg = cfg
         self.trade = trade
         self.screener_preset = screener_preset
         self.x = Exchange(cfg["exchange"])
-        self.store = Store(db_path())
+        self.store = Store(store_path or db_path())
         self.screener = Screener(cfg, self.x)
         self.analyst = AIAnalyst(cfg)
         self.broker = PaperBroker(cfg, self.store)
@@ -104,6 +142,83 @@ class Orchestrator:
             log.info("청산: %s %s (%s)", o["symbol"], o["side"], o["close_reason"])
             self.notifier.send(f"🔔 청산: {o['symbol']} {o['side']} — {o['close_reason']}")
         return closed
+
+    def check_watch_levels(self) -> list[str]:
+        """관망(hold) 분석이 남긴 감시 레벨에 가격이 도달했는지 확인하고, 도달한 종목만
+        스크리너를 거치지 않고 즉시 재분석한다(_process 재사용). 사이클 전체를 기다리지 않고
+        --watch-only의 짧은 주기로 함께 돌아 반응성을 확보한다."""
+        ai_cfg = self.cfg["ai"]
+        if not ai_cfg.get("watch_levels_enabled", True):
+            return []
+        touch_pct = ai_cfg.get("watch_level_touch_pct", 0.3) / 100
+        cooldown_sec = ai_cfg.get("watch_level_cooldown_minutes", 15) * 60
+
+        candidates = [
+            a for a in self.store.latest_analyses_per_symbol()
+            if a["trade_plan"].get("action") == "hold" and a["watch_levels"]
+        ]
+        triggered = _triggered_watch_targets(
+            candidates, int(time.time()), touch_pct, cooldown_sec, self.x.last_price)
+
+        reanalyzed = []
+        for t in triggered:
+            log.info("감시 레벨 도달: %s @%.8g (레벨 %.8g, %s) — 재분석",
+                     t["symbol"], t["price"], t["level"]["price"], t["level"].get("note", ""))
+            try:
+                self._process(t["symbol"])
+                reanalyzed.append(t["symbol"])
+            except Exception as e:
+                log.warning("%s 감시 레벨 재분석 실패: %s", t["symbol"], e)
+        return reanalyzed
+
+    def watch_cycle(self):
+        """--watch-only 모드의 짧은 주기 작업 묶음: 손절/익절 감시 + 감시 레벨 재분석."""
+        closed = self.check_exits()
+        reanalyzed = self.check_watch_levels()
+        return closed, reanalyzed
+
+    # ── 실시간(웹소켓) 이벤트 처리 — 대시보드 다중 러너 전용 ─────
+    def check_exits_for(self, symbol: str, price: float) -> list[dict]:
+        """단일 심볼의 손절/익절만 즉시 확인 (웹소켓 틱 이벤트에서 호출)."""
+        closed = self.broker.check_exits({symbol: price})
+        for o in closed:
+            log.info("청산: %s %s (%s)", o["symbol"], o["side"], o["close_reason"])
+            self.notifier.send(f"🔔 청산: {o['symbol']} {o['side']} — {o['close_reason']}")
+        return closed
+
+    def maybe_reanalyze(self, symbol: str, price: float) -> bool:
+        """직전 관망(hold) 분석의 감시 레벨에 price가 도달했는지(쿨다운 통과 포함) 확인하고,
+        도달했으면 즉시 재분석한다. 웹소켓 틱 이벤트에서 호출 — 폴링 없이 실시간 반응."""
+        ai_cfg = self.cfg["ai"]
+        if not ai_cfg.get("watch_levels_enabled", True):
+            return False
+        touch_pct = ai_cfg.get("watch_level_touch_pct", 0.3) / 100
+        cooldown_sec = ai_cfg.get("watch_level_cooldown_minutes", 15) * 60
+
+        a = self.store.latest_analysis(symbol, self.cfg["timeframe"])
+        if not a or a["trade_plan"].get("action") != "hold" or not a["watch_levels"]:
+            return False
+        candidate = {"symbol": symbol, "created_at": a["created_at"], "watch_levels": a["watch_levels"]}
+        triggered = _triggered_watch_targets(
+            [candidate], int(time.time()), touch_pct, cooldown_sec, lambda s: price)
+        if not triggered:
+            return False
+        t = triggered[0]
+        log.info("감시 레벨 도달(실시간): %s @%.8g (레벨 %.8g, %s) — 재분석",
+                 symbol, price, t["level"]["price"], t["level"].get("note", ""))
+        try:
+            self._process(symbol)
+            return True
+        except Exception as e:
+            log.warning("%s 감시 레벨 재분석 실패: %s", symbol, e)
+            return False
+
+    def watch_symbols(self) -> set[str]:
+        """웹소켓 구독 대상 종목 = 보유 포지션 ∪ 관망(hold) 감시 레벨이 있는 종목."""
+        open_syms = {o["symbol"] for o in self.store.open_orders()}
+        hold_syms = {a["symbol"] for a in self.store.latest_analyses_per_symbol()
+                     if a["trade_plan"].get("action") == "hold" and a["watch_levels"]}
+        return open_syms | hold_syms
 
     def run_cycle(self):
         # 0) 지난 분석들의 실제 성과 채점
@@ -147,7 +262,8 @@ class Orchestrator:
             [d.model_dump() for d in analysis.drawings],
             analysis.trade_plan.model_dump(),
             price_at_analysis=float(df["close"].iloc[-1]),
-            prompt_version=PROMPT_VERSION,
+            prompt_version=self.analyst.prompt_version,
+            watch_levels=[w.model_dump() for w in analysis.watch_levels],
         )
         plan = analysis.trade_plan
         log.info("%s AI: %s (확신도 %.2f) — %s", symbol, plan.action, plan.confidence,
@@ -188,14 +304,24 @@ def main():
     p.add_argument("--watch-only", action="store_true",
                    help="손절/익절 감시만 짧은 주기로 실행 (분석·주문 없음)")
     p.add_argument("--preset", default=None, help="스크리너 프리셋 이름 (기본: config의 active_preset)")
+    p.add_argument("--profile", default=None,
+                   help="실행할 모의투자 프로필 이름 (기본: 대시보드에서 선택된 활성 프로필). "
+                        "지정하면 그 프로필이 활성으로 전환된다.")
     args = p.parse_args()
 
     setup_logging("orchestrator_watch" if args.watch_only else "orchestrator")
 
     cfg = load_config()
+    from .config import profile_registry
+    reg = profile_registry()
+    if args.profile:
+        reg.set_active(args.profile)
+    profile = reg.active()
+
     orch = Orchestrator(cfg, trade=not args.no_trade, screener_preset=args.preset)
 
-    lock = PidLock("orchestrator_watch" if args.watch_only else "orchestrator")
+    lock_name = f"orchestrator_watch_{profile}" if args.watch_only else f"orchestrator_{profile}"
+    lock = PidLock(lock_name)
     if not lock.acquire():
         log.error("이미 실행 중인 프로세스가 있습니다 (락 파일: %s) — 중복 실행 방지를 위해 종료",
                   lock.path)
@@ -204,10 +330,10 @@ def main():
     try:
         if args.watch_only:
             interval = cfg["orchestrator"]["exit_check_minutes"] * 60
-            log.info("감시 전용 모드 — %d분마다 손절/익절 확인", interval // 60)
+            log.info("감시 전용 모드 — %d분마다 손절/익절 + 감시 레벨 확인", interval // 60)
             while True:
                 try:
-                    orch.check_exits()
+                    orch.watch_cycle()
                 except KeyboardInterrupt:
                     raise
                 except Exception:

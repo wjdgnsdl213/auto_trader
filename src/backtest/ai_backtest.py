@@ -22,8 +22,9 @@ import anthropic
 import numpy as np
 import pandas as pd
 
-from ..analysis.ai_analyst import SYSTEM, Analysis, build_prompt
+from ..analysis.ai_analyst import Analysis, build_prompt
 from ..analysis.evaluator import _score_directional, _score_hold, compute_stats
+from ..analysis.strategies import get_strategy
 from ..config import db_path, load_config
 from ..data.exchange import Exchange
 
@@ -43,6 +44,7 @@ def build_batch_requests(cfg: dict, symbol: str, timeframe: str, df: pd.DataFram
     반환: (requests, context) — context[custom_id] = {symbol, entry, time, future(캔들 목록)}
     """
     ai_cfg = cfg["ai"]
+    system_prompt = get_strategy(ai_cfg.get("strategy", "default"))["system"]
     tool = {
         "name": TOOL_NAME,
         "description": "차트 분석(작도+매매계획) 결과를 제출한다.",
@@ -69,7 +71,7 @@ def build_batch_requests(cfg: dict, symbol: str, timeframe: str, df: pd.DataFram
             "params": {
                 "model": ai_cfg["model"],
                 "max_tokens": ai_cfg.get("max_tokens", 2000),
-                "system": SYSTEM,
+                "system": system_prompt,
                 "messages": [{"role": "user", "content": prompt}],
                 "tools": [tool],
                 "tool_choice": {"type": "tool", "name": TOOL_NAME},

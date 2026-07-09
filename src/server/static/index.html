@@ -51,11 +51,44 @@
   #perf .bar { height:6px; border-radius:3px; background:#2a3340; overflow:hidden; margin:4px 0; }
   #perf .bar > i { display:block; height:100%; background:var(--green); }
   .oc-win { color:var(--green); } .oc-loss { color:var(--red); } .oc-hold { color:var(--dim); }
+  .switch { position:relative; display:inline-block; width:38px; height:22px; flex-shrink:0; }
+  .switch input { opacity:0; width:0; height:0; }
+  .switch .slider { position:absolute; inset:0; cursor:pointer; background:#2a3340; transition:.15s; border-radius:22px; }
+  .switch .slider:before { content:""; position:absolute; height:16px; width:16px; left:3px; bottom:3px; background:#fff; transition:.15s; border-radius:50%; }
+  .switch input:checked + .slider { background:var(--blue); }
+  .switch input:checked + .slider:before { transform:translateX(16px); }
+  .switch input:disabled + .slider { opacity:.5; cursor:not-allowed; }
+  .runnerRow { border:1px solid var(--border); border-radius:8px; padding:8px; margin-bottom:8px; }
+  .collapseCaret { cursor:pointer; color:var(--blue); font-size:11px; margin-left:6px; }
 </style>
 </head>
 <body>
 <div id="sidebar">
   <h1>🤖 AI Trading <span style="font-size:11px;color:var(--dim)" id="modeTag"></span></h1>
+
+  <div style="display:flex;gap:6px;align-items:center;margin-bottom:6px">
+    <select id="profileSelect" style="flex:1;min-width:0"></select>
+    <button class="ghost" id="delProfileBtn" style="padding:6px 10px" title="현재 프로필 삭제">🗑</button>
+    <button class="ghost" id="newProfileBtn" style="padding:6px 10px" title="새 모의투자 버전">＋</button>
+  </div>
+  <div id="newProfileForm" style="display:none;background:var(--panel2);border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:10px">
+    <div class="kv"><span>이름</span><input id="npLabel" type="text" placeholder="모의투자2" style="flex:1;margin-left:8px;background:var(--panel);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:3px 6px"></div>
+    <div class="kv"><span>초기자본</span><input id="npBalance" type="number" value="10000" style="width:100px"></div>
+    <div class="kv"><span>전략</span><select id="npStrategy" style="flex:1;margin-left:8px"></select></div>
+    <div style="display:flex;gap:6px;margin-top:6px">
+      <button id="npCreateBtn" style="flex:1">생성</button>
+      <button class="ghost" id="npCancelBtn" style="flex:1">취소</button>
+    </div>
+  </div>
+
+  <h2>자동매매 <span style="text-transform:none;font-weight:400;font-size:10px" title="여러 프로필을 동시에 시작하면 그만큼 AI 호출 비용이 늘어납니다">ⓘ 프로필별 동시 실행 가능</span></h2>
+  <div id="runnerList"><div class="empty">프로필 로딩 중...</div></div>
+
+  <h2>수익률 비교</h2>
+  <div id="compareTable"><div class="empty">프로필 2개 이상일 때 비교</div></div>
+
+  <h2>알림 <span id="alertBadge" style="color:var(--amber);font-weight:600"></span></h2>
+  <div id="alertFeed" class="empty">알림 없음</div>
 
   <h2>포트폴리오 (모의)</h2>
   <div class="kv"><span>총자산</span><span class="v big" id="equity">—</span></div>
@@ -73,9 +106,11 @@
   <h2>최근 체결</h2>
   <table id="orders"><tbody></tbody></table>
 
-  <h2>종목 <a id="screenBtn">스크리너 실행</a></h2>
-  <select id="presetSelect" style="width:100%;margin-bottom:8px" title="스크리너 프리셋"></select>
-  <div id="symbols"></div>
+  <h2>종목 <a id="screenBtn" title="조건 통과 종목 미리보기(분석·주문 없음). 자동매매가 돌면 매 전체 사이클마다 자동 실행됨">스크리너 실행</a><span id="symToggle" class="collapseCaret" title="접기/펴기">▾</span></h2>
+  <div id="symBody">
+    <select id="presetSelect" style="width:100%;margin-bottom:8px" title="스크리너 프리셋"></select>
+    <div id="symbols"></div>
+  </div>
 
   <h2>리스크 설정 <a id="cfgSaveBtn">저장</a></h2>
   <div id="cfgPanel">
@@ -116,6 +151,8 @@ let currentTF = document.getElementById('tfSelect').value;
 let equityChart = null, equitySeries = null;
 let lastCandle = null, symbolMeta = {};
 const TF_SECONDS = { '15m': 900, '1h': 3600, '4h': 14400, '1d': 86400, '1w': 604800 };
+let profileLabels = {}, strategyLabels = {}, profiles = [];
+let runnersByProfile = {}, runnerDraft = {}, lastCyclesDoneByProfile = {};
 
 function initChart() {
   chart = LightweightCharts.createChart(document.getElementById('chart'), {
@@ -181,6 +218,9 @@ function renderDrawings(a) {
     priceLine(tp.stop_loss, '#ef5350', '손절');
     priceLine(tp.take_profit, '#26a69a', '목표');
   }
+  for (const w of (a.watch_levels || [])) {
+    priceLine(w.price, '#a78bfa', '감시: ' + (w.note || ''), LightweightCharts.LineStyle.Dotted);
+  }
   renderPlan(a);
 }
 
@@ -195,6 +235,10 @@ function renderPlan(a) {
   if (a.market_summary) html += `<div style="margin-top:4px">${a.market_summary}</div>`;
   if (tp.action !== 'hold')
     html += `<div style="margin-top:4px">진입 ${fmt(tp.entry, 8)} · 손절 ${fmt(tp.stop_loss, 8)} · 목표 ${fmt(tp.take_profit, 8)}</div>`;
+  if (tp.action === 'hold' && (a.watch_levels || []).length)
+    html += `<div style="margin-top:4px;color:#a78bfa">감시 중: ` +
+      a.watch_levels.map(w => `${fmt(w.price, 8)}(${w.note})`).join(', ') +
+      ` — 가격 도달 시 자동 재분석</div>`;
   html += `<div style="margin-top:4px">${outcomeHtml(a)}</div>`;
   html += `<div id="rationale">${tp.rationale}</div>`;
   document.getElementById('plan').innerHTML = html;
@@ -218,6 +262,12 @@ async function loadPerformance() {
     if (cb.length) {
       h += '<div style="color:var(--dim);margin-top:6px">확신도별 승률</div>';
       for (const [b, v] of cb) h += `<div class="kv"><span>${b}</span><span class="v">${v.win_rate}% (${v.trades})</span></div>`;
+    }
+    const pv = Object.entries(s.by_prompt_version || {});
+    if (pv.length) {
+      h += '<div style="color:var(--dim);margin-top:6px">전략별 승률</div>';
+      for (const [v, stat] of pv)
+        h += `<div class="kv"><span>${strategyLabels[v] || v}</span><span class="v">${stat.win_rate}% (${stat.trades})</span></div>`;
     }
     box.innerHTML = h;
   } catch {}
@@ -386,6 +436,27 @@ async function loadPresets() {
   } catch {}
 }
 
+async function loadStrategies() {
+  try {
+    const s = await (await fetch('/api/strategies')).json();
+    strategyLabels = {};
+    for (const st of s.strategies) strategyLabels[st.name] = st.label;
+  } catch {}
+}
+
+const symToggle = document.getElementById('symToggle');
+const symBody = document.getElementById('symBody');
+function applySymCollapsed(collapsed) {
+  symBody.style.display = collapsed ? 'none' : '';
+  symToggle.textContent = collapsed ? '▸' : '▾';
+}
+applySymCollapsed(localStorage.getItem('symCollapsed') === '1');
+symToggle.onclick = () => {
+  const collapsed = symBody.style.display !== 'none';
+  applySymCollapsed(collapsed);
+  localStorage.setItem('symCollapsed', collapsed ? '1' : '0');
+};
+
 function renderSymbols(symbols, analyzed, screenRows) {
   const box = document.getElementById('symbols');
   box.innerHTML = '';
@@ -466,6 +537,209 @@ function connectWS() {
   ws.onclose = () => setTimeout(connectWS, 3000);
 }
 
+async function loadProfiles() {
+  profiles = await (await fetch('/api/profiles')).json();
+  profileLabels = {};
+  const sel = document.getElementById('profileSelect');
+  sel.innerHTML = '';
+  for (const p of profiles) {
+    profileLabels[p.name] = p.label;
+    const o = document.createElement('option');
+    o.value = p.name;
+    o.textContent = `${p.label} (${fmt(p.initial_balance)}, ${strategyLabels[p.strategy] || p.strategy})`;
+    if (p.active) o.selected = true;
+    sel.appendChild(o);
+  }
+  renderRunnerList();
+  loadCompare();
+}
+
+async function switchProfile(name) {
+  await fetch('/api/profiles/active', {
+    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+  });
+  await Promise.all([loadPortfolio(), loadPerformance()]);
+  if (currentSymbol) renderMarkers(currentSymbol);
+  document.getElementById('status').textContent = '모의투자 버전 전환됨';
+}
+
+document.getElementById('profileSelect').onchange = e => switchProfile(e.target.value);
+
+document.getElementById('delProfileBtn').onclick = async () => {
+  const name = document.getElementById('profileSelect').value;
+  if (!name) return;
+  if (!confirm(`'${profileLabels[name] || name}' 프로필을 삭제할까요? (되돌릴 수 없음)`)) return;
+  try {
+    const r = await fetch('/api/profiles/' + encodeURIComponent(name), { method: 'DELETE' });
+    if (!r.ok) throw new Error((await r.json()).detail || '삭제 실패');
+    await loadProfiles();
+    document.getElementById('status').textContent = '프로필 삭제됨';
+  } catch (e) { alert('삭제 실패: ' + e.message); }
+};
+
+document.getElementById('newProfileBtn').onclick = () => {
+  const form = document.getElementById('newProfileForm');
+  const show = form.style.display === 'none';
+  form.style.display = show ? '' : 'none';
+  if (show) {
+    const sel = document.getElementById('npStrategy');
+    sel.innerHTML = '';
+    for (const [name, label] of Object.entries(strategyLabels)) {
+      const o = document.createElement('option'); o.value = name; o.textContent = label; sel.appendChild(o);
+    }
+  }
+};
+document.getElementById('npCancelBtn').onclick = () => { document.getElementById('newProfileForm').style.display = 'none'; };
+document.getElementById('npCreateBtn').onclick = async () => {
+  const label = document.getElementById('npLabel').value.trim();
+  const initial_balance = Number(document.getElementById('npBalance').value);
+  const strategy = document.getElementById('npStrategy').value;
+  if (!label) { alert('이름을 입력하세요'); return; }
+  if (!initial_balance || initial_balance <= 0) { alert('올바른 초기자본을 입력하세요'); return; }
+  try {
+    const r = await fetch('/api/profiles', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label, initial_balance, strategy }),
+    });
+    if (!r.ok) throw new Error((await r.json()).detail || '실패');
+    const { name } = await r.json();
+    document.getElementById('newProfileForm').style.display = 'none';
+    document.getElementById('npLabel').value = '';
+    await loadProfiles();
+    document.getElementById('profileSelect').value = name;
+    await switchProfile(name);
+  } catch (e) { alert('생성 실패: ' + e.message); }
+};
+
+function renderRunnerList() {
+  const box = document.getElementById('runnerList');
+  box.innerHTML = '';
+  if (!profiles.length) { box.innerHTML = '<div class="empty">프로필 없음</div>'; return; }
+  for (const p of profiles) {
+    const r = runnersByProfile[p.name];
+    if (!runnerDraft[p.name]) runnerDraft[p.name] = { trade: false, interval: 60 };
+    const draft = runnerDraft[p.name];
+    const running = !!r;
+    const stratLabel = strategyLabels[p.strategy] || p.strategy;
+    const row = document.createElement('div');
+    row.className = 'runnerRow';
+    let html = `<div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+      <div style="min-width:0"><b>${p.label}</b></div>
+      <label class="switch" title="모의주문 실행"><input type="checkbox" class="runnerTrade" data-profile="${p.name}"
+        ${(running ? r.trade : draft.trade) ? 'checked' : ''} ${running ? 'disabled' : ''}><span class="slider"></span></label>
+    </div>`;
+    if (running) {
+      html += `<div style="font-size:11px;color:var(--dim);margin-top:2px">전략: ${stratLabel} (실행 중엔 변경 불가)</div>`;
+    } else {
+      html += `<select class="runnerStrategy" data-profile="${p.name}" style="width:100%;margin-top:4px;font-size:11px"></select>`;
+    }
+    html += `<div style="display:flex;gap:6px;align-items:center;margin-top:6px">
+      <span style="font-size:11px;color:var(--dim);white-space:nowrap">주기(분)</span>
+      <input type="number" class="runnerInterval" data-profile="${p.name}" min="1" style="width:56px"
+        value="${running ? r.interval_minutes : draft.interval}" ${running ? 'disabled' : ''}>
+      <button class="runnerToggleBtn ${running ? 'ghost' : ''}" data-profile="${p.name}" style="flex:1">${running ? '정지' : '시작'}</button>
+    </div>`;
+    if (running) {
+      const next = r.next_full_at ? Math.max(0, Math.round(r.next_full_at - Date.now() / 1000)) : null;
+      html += `<div style="font-size:11px;color:var(--dim);margin-top:4px">도는 중 · ${r.trade ? '모의주문 ON' : '분석만'} · ${r.cycles_done}사이클` +
+        (next != null ? ` · 다음 전체분석까지 ${Math.floor(next / 60)}분 ${next % 60}초` : '') + '</div>';
+    }
+    row.innerHTML = html;
+    box.appendChild(row);
+    const stratSel = row.querySelector('.runnerStrategy');
+    if (stratSel) {
+      for (const [name, label] of Object.entries(strategyLabels)) {
+        const o = document.createElement('option'); o.value = name; o.textContent = label;
+        if (name === p.strategy) o.selected = true;
+        stratSel.appendChild(o);
+      }
+    }
+  }
+  box.querySelectorAll('.runnerTrade').forEach(el => el.onchange = e => {
+    runnerDraft[e.target.dataset.profile].trade = e.target.checked;
+  });
+  box.querySelectorAll('.runnerInterval').forEach(el => el.onchange = e => {
+    runnerDraft[e.target.dataset.profile].interval = Number(e.target.value) || 60;
+  });
+  box.querySelectorAll('.runnerToggleBtn').forEach(el => el.onclick = () => toggleRunner(el.dataset.profile));
+  box.querySelectorAll('.runnerStrategy').forEach(el => el.onchange = e => updateProfileStrategy(e.target.dataset.profile, e.target.value));
+}
+
+async function updateProfileStrategy(name, strategy) {
+  try {
+    const r = await fetch(`/api/profiles/${encodeURIComponent(name)}/strategy`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ strategy }),
+    });
+    if (!r.ok) throw new Error((await r.json()).detail || '실패');
+    await loadProfiles();
+    document.getElementById('status').textContent = '전략 변경됨';
+  } catch (e) { document.getElementById('status').textContent = '전략 변경 오류: ' + e.message; }
+}
+
+async function toggleRunner(name) {
+  try {
+    if (runnersByProfile[name]) {
+      const r = await fetch('/api/orchestrator/stop?profile=' + encodeURIComponent(name), { method: 'POST' });
+      if (!r.ok) throw new Error((await r.json()).detail || '실패');
+    } else {
+      const draft = runnerDraft[name] || { trade: false, interval: 60 };
+      const r = await fetch('/api/orchestrator/start', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ profile: name, trade: draft.trade, interval_minutes: draft.interval }),
+      });
+      if (!r.ok) throw new Error((await r.json()).detail || '실패');
+    }
+    await pollRunStatus();
+  } catch (e) { document.getElementById('status').textContent = '자동매매 오류: ' + e.message; }
+}
+
+function renderAlertFeed(runners) {
+  const all = [];
+  for (const r of runners) for (const a of (r.alerts || [])) all.push({ ...a, profile: r.label });
+  all.sort((a, b) => b.ts - a.ts);
+  const box = document.getElementById('alertFeed');
+  const badge = document.getElementById('alertBadge');
+  if (!all.length) { box.className = 'empty'; box.textContent = '알림 없음'; badge.textContent = ''; return; }
+  box.className = '';
+  badge.textContent = String(all.length);
+  box.innerHTML = all.slice(0, 15).map(a =>
+    `<div style="font-size:12px;padding:2px 0;border-bottom:1px solid var(--border)">🔔 [${a.profile}] ${a.msg}` +
+    ` <span style="color:var(--dim)">${new Date(a.ts * 1000).toLocaleTimeString()}</span></div>`
+  ).join('');
+}
+
+async function loadCompare() {
+  try {
+    const rows = await (await fetch('/api/profiles/compare')).json();
+    const box = document.getElementById('compareTable');
+    if (rows.length < 2) { box.innerHTML = '<div class="empty">프로필 2개 이상일 때 비교</div>'; return; }
+    box.innerHTML = rows.map(r => `<div class="kv"><span>${r.label}
+      <span style="color:var(--dim);font-size:11px">${strategyLabels[r.strategy] || r.strategy}${r.running ? ' · 실행중' : ''}</span></span>
+      <span class="v ${r.return_pct >= 0 ? 'pos' : 'neg'}">${signed(r.return_pct)}%</span></div>`).join('');
+  } catch {}
+}
+
+async function pollRunStatus() {
+  try {
+    const s = await (await fetch('/api/orchestrator/status')).json();
+    runnersByProfile = {};
+    for (const r of s.runners) runnersByProfile[r.profile] = r;
+    renderRunnerList();
+    renderAlertFeed(s.runners);
+    let changed = false;
+    for (const r of s.runners) {
+      const prev = lastCyclesDoneByProfile[r.profile] || 0;
+      if (r.cycles_done > prev) { lastCyclesDoneByProfile[r.profile] = r.cycles_done; changed = true; }
+    }
+    if (changed) {
+      loadPortfolio();
+      loadPerformance();
+      loadCompare();
+      if (currentSymbol) { renderMarkers(currentSymbol); loadHistory(currentSymbol); }
+    }
+  } catch {}
+}
+
 (async () => {
   initChart();
   try {
@@ -474,12 +748,16 @@ function connectWS() {
     if ([...sel.options].some(o => o.value === conf.timeframe)) { sel.value = conf.timeframe; currentTF = conf.timeframe; }
   } catch {}
   const data = await loadSymbols();
+  await loadStrategies();
   loadPortfolio();
   loadPerformance();
   loadPresets();
   loadConfigPanel();
+  loadProfiles();
+  pollRunStatus();
   setInterval(loadPortfolio, 15000);
   setInterval(loadPerformance, 30000);
+  setInterval(pollRunStatus, 4000);
   connectWS();
   if (data.symbols.length) selectSymbol(data.analyzed[0] || data.symbols[0]);
 })();

@@ -67,6 +67,7 @@ _ANALYSIS_EXTRA_COLS = {
     "outcome_price": "REAL",       # 평가 시점 가격
     "evaluated_at": "INTEGER",
     "prompt_version": "TEXT",      # 분석 시점의 AI 프롬프트 버전 (A/B 비교용)
+    "watch_levels_json": "TEXT",   # hold일 때 AI가 지목한 재진입 후보가 (감시 레벨 재분석용)
 }
 
 # 트레일링 스탑 / 부분 익절용 추가 컬럼
@@ -97,13 +98,16 @@ class Store:
     def save_analysis(self, symbol: str, timeframe: str, model: str,
                       drawings: list, trade_plan: dict,
                       price_at_analysis: float | None = None,
-                      prompt_version: str | None = None) -> int:
+                      prompt_version: str | None = None,
+                      watch_levels: list | None = None) -> int:
         cur = self.conn.execute(
             "INSERT INTO analyses (created_at, symbol, timeframe, model, drawings_json,"
-            " trade_plan_json, price_at_analysis, prompt_version) VALUES (?,?,?,?,?,?,?,?)",
+            " trade_plan_json, price_at_analysis, prompt_version, watch_levels_json)"
+            " VALUES (?,?,?,?,?,?,?,?,?)",
             (int(time.time()), symbol, timeframe, model,
              json.dumps(drawings, ensure_ascii=False),
-             json.dumps(trade_plan, ensure_ascii=False), price_at_analysis, prompt_version),
+             json.dumps(trade_plan, ensure_ascii=False), price_at_analysis, prompt_version,
+             json.dumps(watch_levels or [], ensure_ascii=False)),
         )
         self.conn.commit()
         return cur.lastrowid
@@ -136,6 +140,18 @@ class Store:
     def recent_analyses(self, limit: int = 50) -> list[dict]:
         rows = self.conn.execute(
             "SELECT * FROM analyses ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        return [self._analysis_dict(r) for r in rows]
+
+    def latest_analyses_per_symbol(self) -> list[dict]:
+        """(symbol, timeframe)별 가장 최근 분석 1건. 감시 레벨 재분석 대상 조회용 —
+        새 분석이 생기면 자동으로 이전 분석의 감시 레벨은 더 이상 여기 나오지 않는다."""
+        rows = self.conn.execute(
+            "SELECT a.* FROM analyses a"
+            " INNER JOIN (SELECT symbol, timeframe, MAX(id) id FROM analyses"
+            "             GROUP BY symbol, timeframe) latest"
+            " ON a.symbol = latest.symbol AND a.timeframe = latest.timeframe"
+            " AND a.id = latest.id"
+        ).fetchall()
         return [self._analysis_dict(r) for r in rows]
 
     # ── 성과 추적 ────────────────────────────────────────────
@@ -207,6 +223,8 @@ class Store:
         d = dict(row)
         d["drawings"] = json.loads(d.pop("drawings_json"))
         d["trade_plan"] = json.loads(d.pop("trade_plan_json"))
+        watch_levels_json = d.pop("watch_levels_json", None)
+        d["watch_levels"] = json.loads(watch_levels_json) if watch_levels_json else []
         return d
 
     # ── orders ───────────────────────────────────────────────

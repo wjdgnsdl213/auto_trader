@@ -29,7 +29,22 @@ def save_config(cfg: dict, path: str | Path | None = None):
         yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False)
 
 
-def db_path() -> Path:
+def data_dir() -> Path:
     d = ROOT / "data"
     d.mkdir(exist_ok=True)
-    return d / "trading.db"
+    return d
+
+
+def profile_registry():
+    """모의투자 버전(프로필) 레지스트리. 매번 새로 만들어 profiles.json을 최신으로 읽는다."""
+    from .data.profiles import ProfileRegistry
+    return ProfileRegistry(data_dir(), lambda: load_config()["paper"]["initial_balance"])
+
+
+def db_path() -> Path:
+    """현재 활성 프로필의 DB 경로."""
+    return profile_registry().active_db_path()
+
+
+def db_path_for(name: str) -> Path:
+    return profile_registry().db_path_for(name)

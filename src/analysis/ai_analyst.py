@@ -12,6 +12,7 @@ import pandas as pd
 from pydantic import BaseModel, Field
 
 from . import indicators as ind
+from .strategies import get_strategy
 
 
 # ── 출력 스키마 (대시보드가 그대로 렌더링하는 단일 소스) ─────────
@@ -40,28 +41,17 @@ class TradePlan(BaseModel):
     rationale: str
 
 
+class WatchLevel(BaseModel):
+    """hold 판단 시 AI가 지목한 재진입 후보가 — 가격이 여기 도달하면 재분석 트리거 대상."""
+    price: float
+    note: str
+
+
 class Analysis(BaseModel):
     market_summary: str
     drawings: list[Drawing]
     trade_plan: TradePlan
-
-
-# SYSTEM/build_prompt 내용을 바꿀 때마다 올려서 프롬프트 버전별 성과(A/B)를 구분한다.
-PROMPT_VERSION = "v1"
-
-SYSTEM = """당신은 암호화폐 기술적 분석 전문가입니다. 주어진 OHLCV 데이터와
-사전 계산된 지표·지지/저항 후보를 근거로만 판단하세요.
-
-규칙:
-- 지지/저항선은 제공된 후보 중 유효한 것을 선별하거나, 캔들 데이터로 명확히
-  정당화되는 수준만 제시하세요. 모든 가격은 제공된 데이터 범위 내여야 합니다.
-- 추세선(trend_line)은 실제 스윙 포인트 2개를 연결하며, time은 제공된 캔들의
-  time 값을 사용하세요.
-- 매매계획: 명확한 우위(edge)가 없으면 action=hold. buy/sell이면 entry,
-  stop_loss, take_profit을 반드시 채우고, 손절은 논리적 무효화 지점(지지 이탈 등)에
-  두세요. rationale은 한국어로 간결하게.
-- confidence는 근거 강도를 보수적으로 반영하세요 (0.8 이상은 매우 드물어야 함).
-- 상위 타임프레임 지표가 주어지면 큰 추세 방향과 일치하는 방향의 거래를 우선하세요."""
+    watch_levels: list[WatchLevel] = Field(default_factory=list)
 
 
 def _candles_text(df: pd.DataFrame, n: int = 80) -> str:
@@ -108,11 +98,52 @@ def build_prompt(symbol: str, timeframe: str, df: pd.DataFrame,
 위 데이터를 분석해 작도(지지/저항/추세선/존)와 매매계획을 제시하세요."""
 
 
+# $ / 1M 토큰 (입력/출력). 실제 청구 금액의 근사치 계산용 — console.anthropic.com/pricing 기준.
+PRICING = {
+    "claude-haiku-4-5": {"input": 1.00, "output": 5.00},
+    "claude-sonnet-5": {"input": 3.00, "output": 15.00},
+    "claude-sonnet-4-6": {"input": 3.00, "output": 15.00},
+    "claude-opus-4-8": {"input": 5.00, "output": 25.00},
+    "claude-opus-4-7": {"input": 5.00, "output": 25.00},
+    "claude-opus-4-6": {"input": 5.00, "output": 25.00},
+    "claude-fable-5": {"input": 10.00, "output": 50.00},
+}
+
+
+def estimate_cost_usd(model: str, usage) -> float | None:
+    """API 응답의 usage로 호출 비용(달러) 추정. 요금표에 없는 모델이면 None.
+
+    캐시 쓰기는 입력가의 1.25배(5분 TTL), 캐시 읽기는 0.1배로 근사한다.
+    """
+    price = PRICING.get(model)
+    if not price or usage is None:
+        return None
+    input_tokens = getattr(usage, "input_tokens", 0) or 0
+    output_tokens = getattr(usage, "output_tokens", 0) or 0
+    cache_write = getattr(usage, "cache_creation_input_tokens", 0) or 0
+    cache_read = getattr(usage, "cache_read_input_tokens", 0) or 0
+    cost = (
+        input_tokens * price["input"]
+        + cache_write * price["input"] * 1.25
+        + cache_read * price["input"] * 0.1
+        + output_tokens * price["output"]
+    ) / 1_000_000
+    return round(cost, 6)
+
+
 class AIAnalyst:
     def __init__(self, cfg: dict):
         self.cfg = cfg["ai"]
         self.client = anthropic.Anthropic()
         self.model = self.cfg["model"]
+        self.last_usage = None  # 가장 최근 analyze() 호출의 usage (토큰/비용 추적용)
+
+        # 매매 전략(시스템 프롬프트) 선택 — 전략 이름을 그대로 prompt_version으로 써서
+        # 성과 추적(evaluator.compute_stats의 by_prompt_version)이 전략별 승률 비교가 되게 한다.
+        self.strategy_name = self.cfg.get("strategy", "default")
+        strategy = get_strategy(self.strategy_name)
+        self.system_prompt = strategy["system"]
+        self.prompt_version = self.strategy_name
 
     def analyze(self, symbol: str, timeframe: str, df: pd.DataFrame,
                 htf: dict | None = None) -> Analysis:
@@ -122,12 +153,13 @@ class AIAnalyst:
         response = self.client.messages.parse(
             model=self.model,
             max_tokens=self.cfg.get("max_tokens", 2000),
-            system=[{"type": "text", "text": SYSTEM,
+            system=[{"type": "text", "text": self.system_prompt,
                     "cache_control": {"type": "ephemeral"}}],
             messages=[{"role": "user",
                        "content": build_prompt(symbol, timeframe, df, htf)}],
             output_format=Analysis,
         )
+        self.last_usage = response.usage
         analysis: Analysis = response.parsed_output
         self._sanity_check(analysis, df)
         return analysis
@@ -146,6 +178,8 @@ class AIAnalyst:
             prices += [p.price for p in (d.points or [])]
             if not all(ok(p) for p in prices):
                 raise ValueError(f"작도 가격이 데이터 범위를 벗어남: {d}")
+        if not all(ok(w.price) for w in a.watch_levels):
+            raise ValueError(f"감시 레벨 가격이 데이터 범위를 벗어남: {a.watch_levels}")
         tp = a.trade_plan
         if tp.action != "hold":
             if not all([tp.entry, tp.stop_loss, tp.take_profit]):

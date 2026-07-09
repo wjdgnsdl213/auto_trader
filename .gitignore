@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 data/*.db
 data/*.json
+data/*.lock
 logs/
 .pytest_cache/
 .venv/

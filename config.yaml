@@ -1,71 +1,61 @@
-# ── 시장/데이터 ──────────────────────────────────────────────
-# Upbit(원화) 전환 예시: exchange: upbit / quote_currency: KRW 로 바꾸고
-# risk.min_order_value를 업비트 최소주문금액(5000원) 이상으로 올릴 것.
-exchange: binance          # ccxt 거래소 id (binance, upbit ...)
-quote_currency: USDT       # 유니버스 필터: 이 통화로 거래되는 마켓만
-timeframe: 4h              # 분석 기본 타임프레임
-candles_limit: 300         # 분석에 사용할 캔들 수
-
-# ── 스크리너: 유니버스에서 후보를 거르는 조건 ─────────────────
+exchange: binance
+quote_currency: USDT
+timeframe: 4h
+candles_limit: 300
 screener:
-  top_by_volume: 60        # 24h 거래대금 상위 N개만 검사
-  min_quote_volume: 5_000_000   # 24h 거래대금 최소 (quote 통화 기준)
-  max_candidates: 8        # AI 분석으로 넘길 최대 후보 수 (API 비용 통제)
-  active_preset: default   # run_cycle에서 기본으로 쓰는 프리셋 (대시보드/CLI에서 override 가능)
+  top_by_volume: 60
+  min_quote_volume: 5000000
+  max_candidates: 8
+  active_preset: default
   presets:
-    default:                    # 거래량 급증 + RSI 중립 + MA50 상회
+    default:
       volume_surge_ratio: 1.5
       rsi_min: 30
       rsi_max: 70
       above_ma: 50
-    breakout:                   # 돌파형: 강한 거래량 급증 + 모멘텀 과열 근접
+    breakout:
       volume_surge_ratio: 2.0
       rsi_min: 55
       rsi_max: 80
       above_ma: 50
-    pullback:                   # 눌림목형: 상승 추세(MA 상회) 중 RSI 중립대 조정
+    pullback:
       volume_surge_ratio: 1.0
       rsi_min: 40
       rsi_max: 60
       above_ma: 50
-    oversold_bounce:             # 과매도 반등형: RSI 저점, MA 조건 비활성
+    oversold_bounce:
       volume_surge_ratio: 1.2
       rsi_min: 20
       rsi_max: 38
       above_ma: 0
-
-# ── AI 분석 ─────────────────────────────────────────────────
 ai:
-  model: claude-haiku-4-5  # 분석용 모델 (더 정교한 분석: claude-sonnet-5, claude-opus-4-8)
+  model: claude-haiku-4-5
+  strategy: ict
   max_tokens: 2000
-  min_confidence: 0.6      # 이 미만이면 매매계획 무시
-  htf_timeframe: 1d        # 상위 타임프레임 (추세 참고용, 분석 TF와 같으면 생략)
-
-# ── 리스크 (AI 계획이 통과해야 하는 규칙) ────────────────────
+  min_confidence: 0.6
+  htf_timeframe: 1d
+  watch_levels_enabled: true
+  watch_level_touch_pct: 0.3
+  watch_level_cooldown_minutes: 15
 risk:
-  min_risk_reward: 1.5     # (목표-진입)/(진입-손절) 최소 비율
-  risk_per_trade_pct: 1.0  # 1회 손실 허용: 자본의 %  → 포지션 사이징
-  max_position_pct: 20     # 한 종목 최대 배분: 자본의 %
+  min_risk_reward: 1.5
+  risk_per_trade_pct: 1.0
+  max_position_pct: 20
   max_open_positions: 5
-  daily_loss_limit_pct: 5  # 일일 누적 손실 한도 (초과 시 신규 진입 중단)
-  min_order_value: 10      # 최소 주문 금액 (quote 통화 기준). Binance USDT≈10,
-                           # Upbit KRW라면 거래소 최소주문금액인 5000 이상으로 설정할 것
-
-# ── 페이퍼 트레이딩 ──────────────────────────────────────────
+  daily_loss_limit_pct: 5
+  min_order_value: 10
 paper:
-  initial_balance: 10000   # 모의 초기 자본 (quote 통화)
-  fee_pct: 0.1             # 체결 수수료 %
-  slippage_pct: 0.05       # 슬리피지 가정 %
-  trailing_pct: 0          # 0=비활성. 진입 후 유리한 방향 극값 대비 이 %만큼 되돌리면 손절 이동(트레일링)
-  partial_tp_pct: 0        # 0=비활성. 목표가 도달 시 이 비율(%)만큼만 청산하고 손절을 본전으로 이동, 잔여는 트레일링
-
-# ── 성과 추적 ───────────────────────────────────────────────
+  initial_balance: 10000
+  fee_pct: 0.1
+  slippage_pct: 0.05
+  trailing_pct: 0
+  partial_tp_pct: 0
 performance:
-  eval_after_candles: 12   # 분석 후 이 개수의 캔들이 지나면 실제 결과로 채점 (대시보드 메인 지표)
-  eval_windows: [12, 48]   # 단기/중기 성과 분리 채점창들 (evaluations 테이블에 별도 기록)
-  hold_band_pct: 3.0       # hold 판단: 이 % 이내 움직임이면 '관망이 옳았음'
-
-# ── 오케스트레이터 ──────────────────────────────────────────
+  eval_after_candles: 12
+  eval_windows:
+  - 12
+  - 48
+  hold_band_pct: 3.0
 orchestrator:
-  interval_minutes: 60     # 전체 사이클 주기 (스캔+분석+주문)
-  exit_check_minutes: 3    # --watch-only 모드의 손절/익절 감시 주기
+  interval_minutes: 60
+  exit_check_minutes: 3
